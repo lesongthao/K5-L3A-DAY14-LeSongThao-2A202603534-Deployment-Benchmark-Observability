@@ -1,145 +1,137 @@
-# Day 14 — Deployment, Benchmark & Observability
+# Triển Khai Production, Benchmark & Observability Cho AI Agent
 
-> Đưa agent lên cloud, đo xem nó nhanh và đúng tới đâu, rồi giám sát nó khi chạy thật.
+Hệ thống triển khai thực tế, đo kiểm tải và giám sát toàn diện cho **FastAPI AI Agent** kèm **Redis**, chạy sống 24/7 trên **Railway** (`X-API-Key` auth, rate limiting `10 req/min`, kiểm soát ngân sách USD). Stack production trên **Docker Compose** tích hợp **Nginx Load Balancer** (chia tải `50/50`), **Prometheus**, **Grafana**, **OpenTelemetry**, **Jaeger**, kiểm tải **Locust** và **CI Quality Gate** đạt **`100.0%` (`23/23` câu)** — giúp giảm **`11.9×`** chi phí trên mỗi câu trả lời đúng (`$0.00041055 → $0.00003443`).
 
-> **AICB-P1 · VinUniversity 2026**  
-> Repository thực hành đi kèm bài giảng Day 14.  
-> Mỗi phần có ví dụ **cơ bản** (hiểu concept) và **chuyên sâu** (production-ready).
-
-> **Hình thức: CÁ NHÂN** · **Thời lượng:** 4 giờ tại lớp · **Deadline:** 23h59 (GMT+7) ngày lab, trừ khi Lab Coach thông báo khác  
-> **Đọc theo thứ tự:** README → [RULES](RULES.md) → [CHECKPOINTS](CHECKPOINTS.md) → [SUBMISSION](SUBMISSION.md) → [RUBRIC](RUBRIC.md)  
-> **Bài nộp:** repo `K5-<L3A|L3B>-DAY14-HoVaTen-MSSV-Deployment-Benchmark-Observability`, nộp **link repo** trên LMS (chi tiết: [SUBMISSION.md](SUBMISSION.md)).
-
-### ⚠️ Lưu ý khi làm bài (K5)
-
-Lớp K5 làm khác `CODE_LAB.md` và `DAY14_DELIVERY_CHECKLIST.md` ở vài chỗ dưới đây. Đọc trước khi bắt đầu:
-
-1. **Code Part 6 nằm trong `06-lab-complete/`.** Làm ngay trong thư mục đó của bản fork. Bỏ qua cây thư mục `app/` ở gốc repo vẽ trong [DAY14_DELIVERY_CHECKLIST.md](DAY14_DELIVERY_CHECKLIST.md) mục 2.
-2. **Windows: chạy Python trong WSL2** (Docker Desktop bật tích hợp WSL2). Chạy Python Windows, kể cả từ Git Bash, thì `check_production_ready.py` không gửi được SIGTERM, tiêu chí Graceful shutdown luôn ⚠️ và không bao giờ đạt `PASS 12/12`. Kiểm tra trong terminal làm bài: `python -c "import os; print(os.name)"` phải in `posix`.
-3. **Part 1 và Part 2: app bản develop nhận `question` qua query**, không nhận JSON (gửi JSON sẽ bị 422). Gọi bằng `curl -X POST "http://localhost:8000/ask?question=Hello"`. Các bản dùng chung cổng 8000: tắt server cũ (Ctrl+C hoặc dừng container) trước khi bật bản mới.
-4. **Part 2: build image từ gốc repo**, không `cd` vào thư mục con, vì Dockerfile `COPY` theo đường dẫn tính từ gốc:
-   `docker build -f 02-docker/develop/Dockerfile -t my-agent:develop .` và `docker build -f 02-docker/production/Dockerfile -t my-agent:advanced .`
-5. **Docker Compose ở Part 2 và Part 5 cần file `.env.local`.** Repo không có sẵn nên `docker compose up` báo thiếu file. Chạy `touch .env.local` trong `02-docker/production/` và `05-scaling-reliability/production/` (để trống cũng được, bài dùng mock LLM).
-6. **Part 4:**
-   - Bản develop: bật bằng `AGENT_API_KEY=secret-key-123 python app.py` để lệnh curl "có key" trong `CODE_LAB.md` khớp.
-   - Bản production (Exercise 4.2, 4.3): tắt bản develop trước (cùng cổng 8000), cài `requirements.txt` của thư mục đó. Lấy token ở `POST /auth/token` với tài khoản `student` / `demo123` (không phải `/token` và `admin`/`secret` như trong `CODE_LAB.md`); tài khoản này giới hạn 10 request/phút. Dùng token đó cho vòng lặp 4.3.
-   - Thêm `-i` vào curl để thấy mã HTTP (401 / 200 / 429) khi dán vào bài. Che token trước khi dán.
-7. **Part 5 (Exercise 5.4, 5.5):** stack trong `05-scaling-reliability/production/` mở cổng **8080**, endpoint là **`POST /chat`** (không phải cổng 80 và `/ask`). Chạy `docker compose -p k5-day14-scaling up -d --build --scale agent=3` rồi `python test_stateless.py`. Script gửi 5 câu trong cùng một session rồi đọc history, không tự tắt instance nào. Xong thì `docker compose -p k5-day14-scaling down` để trả cổng. Lý do có `-p` và `--build`: `02-docker/production/`, `05-scaling-reliability/production/` và `06-lab-complete/benchmark-observability/production/` cùng tên thư mục `production`, nên nếu không đặt `-p` thì Compose gán chung tên project và chung image `production-agent`, dễ chạy nhầm app của bài trước. Mỗi lệnh `docker compose` của một bài (kể cả `logs`, `down`) dùng cùng một `-p`.
-8. **Part 3 deploy luôn agent Part 6** (xem [CHECKPOINTS.md](CHECKPOINTS.md), CP6). Khi làm theo Exercise 3.1/3.2 trong `CODE_LAB.md`, bỏ các lệnh `cd ../../03-cloud-deployment/...` và chạy trong `06-lab-complete/` (Railway: `cd 06-lab-complete && railway up`; Railway CLI cài bằng `npm`, cần Node.js). Agent cần Redis trên cloud: tạo một Redis trên nền tảng, đặt `REDIS_URL` của service agent trỏ tới nó, kiểm `/ready` trả 200 trước khi chụp ảnh. Dùng Render thì `render.yaml` nằm trong thư mục con và phải tự khai báo Redis; kẹt thì hỏi Lab Coach. Lệnh tự kiểm dùng bản ở CP6, không dùng mục Self-Test của checklist (mục đó gọi `GET /ask` nên ra 405 thay vì 401).
-9. **"Bảng Hợp đồng"** mà `CODE_LAB.md` và checklist nhắc tới là mục *Script chấm dựa vào những tiêu chí dưới đây* trong [06-lab-complete/README.md](06-lab-complete/README.md).
-10. **Exercise 7.3** sửa `KNOWLEDGE_BASE` trong `06-lab-complete/benchmark-observability/develop/utils/mock_llm.py`, rồi tắt và bật lại agent v2 (app không tự nạp lại code). Stack Docker ở Part 7 Bước 2 dùng bản `production/utils/mock_llm.py`; muốn stack đó cũng đạt 100% thì chép phần đã sửa sang.
-11. **Part 7: `load_test.py` và `run_eval.py` chỉ ghi file JSON khi có `--out`.** Lệnh eval mặc định gọi cổng 8000, agent v2 chạy ở 8002 thì thêm `--url http://localhost:8002`. Dùng các lệnh có sẵn tên file ở CP7 và CP8 trong [CHECKPOINTS.md](CHECKPOINTS.md).
+- **Endpoint Production (Railway):** `https://k5-l3a-day14-lesongthao-2a202603534-deployment-b-production.up.railway.app` (`/health`, `/ready`, `POST /ask`)
+- **Học viên:** Lê Sông Thao (`2A202603534`) · AI20K Khóa 5 Lớp L3A
 
 ---
 
-## Cấu Trúc Project
+## 1. Kiến Trúc Production & Observability
 
-```
-K5-L3-Day14-Deployment-Agent-Benchmark-Observability/
-├── 01-localhost-vs-production/     # Section 1: Dev ≠ Production
-│   ├── develop/                      #   Agent "đúng kiểu localhost"
-│   └── production/                   #   12-Factor compliant agent
-│
-├── 02-docker/                      # Section 2: Containerization
-│   ├── develop/                      #   Dockerfile đơn giản
-│   └── production/                   #   Multi-stage + Docker Compose stack
-│
-├── 03-cloud-deployment/            # Section 3: Cloud Options
-│   ├── railway/                    #   Deploy Railway (< 5 phút)
-│   ├── render/                     #   Deploy Render + render.yaml
-│   └── production-cloud-run/         #   GCP Cloud Run + CI/CD
-│
-├── 04-api-gateway/                 # Section 4: Security
-│   ├── develop/                      #   API Key authentication
-│   └── production/                   #   JWT + Rate Limiting + Cost Guard
-│
-├── 05-scaling-reliability/         # Section 5: Scale & Reliability
-│   ├── develop/                      #   Health check + graceful shutdown
-│   └── production/                   #   Stateless + Redis + Nginx LB
-│
-├── 06-lab-complete/                # Lab 14: Production-ready agent
-│   ├── (bản khung TODO — sinh viên tự làm, chấm bằng check_production_ready.py)
-│   └── benchmark-observability/      #   Part 7: Benchmark & Observability
-│       ├── develop/                  #     Metrics + load test + eval (chạy local)
-│       └── production/               #     Prometheus + Grafana + Jaeger + Locust
-│
-├── Dockerfile_examples/            # Ví dụ Dockerfile (Go) + thứ tự layers
-│   ├── Dockerfile                    #   Single-stage, COPY . . (chưa tối ưu)
-│   ├── Dockerfile.deps-first         #   Dependencies trước, source sau (tối ưu)
-│   └── Dockerfile.source-first       #   Source trước, dependencies sau (không tối ưu)
-│
-└── utils/                          # Mock LLM dùng chung (không cần API key)
+```mermaid
+flowchart LR
+    Cli["Client / Locust (100 users)"] --> Ngx["Nginx LB (50/50, chặn /metrics 404)"]
+    Ngx --> Ag1["FastAPI Agent v2 (Instance 1)"]
+    Ngx --> Ag2["FastAPI Agent v2 (Instance 2..3)"]
+    Ag1 --> Red[("Redis (Rate Limit & Budget)")]
+    Ag2 --> Red
+    Ag1 --> LLM["RAG KB & LLM Upstream"]
+    Ag1 --> Prom["Prometheus (Scrape & Alert Rules)"]
+    Prom --> Graf["Grafana (Golden Signals & Cost)"]
+    Ag1 --> OTel["OpenTelemetry (OTLP & JSON trace_id)"]
+    OTel --> Jaeg["Jaeger Tracing (Slow / Error Spans)"]
+
+    classDef edge fill:#eff6ff,stroke:#2563eb,color:#1e3a8a,stroke-width:1.5px;
+    classDef core fill:#f5f3ff,stroke:#7c3aed,color:#4c1d95,stroke-width:1.5px;
+    classDef obs fill:#ecfdf5,stroke:#059669,color:#064e3b,stroke-width:1.5px;
+    class Cli,Ngx edge;
+    class Ag1,Ag2,Red,LLM core;
+    class Prom,Graf,OTel,Jaeg obs;
 ```
 
 ---
 
-## 🚀 Bắt Đầu Nhanh
+## 2. Kết Quả Benchmark Hiệu Năng, Chất Lượng & Phá Hệ Thống
 
-**Muốn thử ngay?** → [QUICK_START.md](QUICK_START.md) (5 phút)
+### 2.1. Concurrency vs Latency & Tail Latency (`300` request/mức, Agent v2)
 
-**Muốn học kỹ?** → [CODE_LAB.md](CODE_LAB.md) (4-5 giờ)
+SLO hệ thống đặt theo phân vị: **`p95 < 500 ms`**, **`error rate < 2.0%`**, **`accuracy >= 85%`** (chi tiết tại [BENCHMARK_REPORT.md](BENCHMARK_REPORT.md)):
 
-## Cách Học
+| Concurrency | RPS | `p50` (ms) | `p95` (ms) | `p99` (ms) | Error rate | Đánh giá SLO |
+|---:|---:|---:|---:|---:|---:|---|
+| 1 | 4.10 | 199.9 | 246.6 | 1693.9 | 1.67% (5/300) | PASS |
+| 10 | 37.48 | 197.0 | 233.6 | 1704.1 | 2.33% (7/300) | FAIL (Error rate) |
+| **50** | **107.97** | **201.0** | **258.6** | **1705.2** | **1.00% (3/300)** | **PASS (đỉnh 1 worker)** |
+| 100 | 55.83 | 347.0 | **3343.7** | 3705.3 | 1.00% (3/300) | FAIL (bão hòa `p95`) |
 
-| Bước | Làm gì |
-|------|--------|
-| 0 | **[Khuyến nghị]** Đọc [QUICK_START.md](QUICK_START.md) để thử nhanh |
-| 1 | Đọc [CODE_LAB.md](CODE_LAB.md) để hiểu chi tiết |
-| 2 | Chạy ví dụ **basic** trước — hiểu concept |
-| 3 | So sánh với ví dụ **advanced** — thấy sự khác biệt |
-| 4 | Tự làm Lab 06 từ bản khung, chạy `python check_production_ready.py` tới khi `PASS 12/12` |
-| 4b | Benchmark và giám sát agent với `06-lab-complete/benchmark-observability`, điền Benchmark Report |
-| 5 | Tham khảo [QUICK_REFERENCE.md](QUICK_REFERENCE.md) khi cần |
-| 6 | Xem [TROUBLESHOOTING.md](TROUBLESHOOTING.md) khi gặp lỗi |
+- **Tail Latency (`concurrency=20`, `300` req):** Khi tăng `MOCK_SLOW_RATE` từ `0` lên `0.03`, `avg` chỉ nhích `191.7 → 226.7 ms` nhưng **`p99` nhảy vọt gần `7×` lên `1693.4 ms`**. Tại `0.10`, `avg` vẫn là `357.4 ms` (< 500 ms) nhưng `p95` đã bùng nổ lên `1693.8 ms`, khẳng định SLO bắt buộc phải đo theo `p95`/`p99`.
+- **Locust Horizontal Scaling (`100` users, `2` phút, [scale_1_stats.csv](benchmark-results/scale_1_stats.csv) vs [scale_3_stats.csv](benchmark-results/scale_3_stats.csv)):** Tăng từ `1` lên `3` instance giữ nguyên `p50 = 190 ms`, `p95 = 230 ms`, `p99 = 1700 ms` (`59.62` vs `60.42 RPS`), chứng minh nút thắt nằm ở **độ trễ I/O của LLM upstream** (chiếm `98.6%` thời gian trace `1696.89 / 1721.77 ms` trên `trace_id = b4dcd2f8c8d9ddfadeab8b4c8acca57f`) chứ không phải CPU của container agent.
+
+### 2.2. Benchmark Chất Lượng & CI Quality Gate (`23` câu `golden_dataset.jsonl`)
+
+| Chỉ số | Agent v1 (không RAG) | Agent v2 (RAG ban đầu) | Agent v2 (sau bổ sung KB) |
+|---|---:|---:|---:|
+| **Accuracy** | 4.3% (`1/23`) | 91.3% (`21/23`) | **100.0% (`23/23`)** |
+| Avg tokens / câu | 57.6 | 109.0 | 113.8 |
+| Tổng chi phí (USD) | `$0.000411` | `$0.000760` | `$0.000792` |
+| **Chi phí / câu trả lời đúng** | `$0.00041055` | `$0.00003619` | **`$0.00003443` (rẻ hơn `11.9×`)** |
+| CI Quality Gate (`.github/workflows/eval.yml`) | FAIL (`exit 1`) | PASS (`exit 0`) | **PASS (`0` regression)** |
+
+### 2.3. Kết Quả 5 Thí Nghiệm Phá Hệ Thống (Chaos & Alerting)
+
+| Thí nghiệm | Sự cố tiêm vào stack Docker | Alert Prometheus kích hoạt | Thời gian → Firing | Phát hiện vận hành |
+|---|---|---|---|---|
+| **A** | `MOCK_ERROR_RATE=0.2` | `AgentHighErrorRate` | `86.1 s` | Bắt chính xác làn sóng lỗi `HTTP 503` |
+| **B** | `MOCK_SLOW_RATE=0.3` | `AgentHighLatencyP95` | `146.1 s` | `p95` vượt ngưỡng `1.0 s` liên tục `2m` |
+| **C** | `LLM_MODEL=mock-llm-large` | `LLMCostBurnRateHigh` | `2.4 s` | Burn rate vọt **`$2.82/giờ`** (> `$2/giờ`) |
+| **D** | `docker pause` 1 container agent | `AgentInstanceDown` | `40.0 s` | Lỗi `504` tại Nginx không hiện trên metric agent |
+| **E** | Hạ cấp `AGENT_VERSION=v1` | **Không có alert nào firing** | — | Accuracy sập `100% → 4.3%` trong khi HTTP vẫn `200 OK` → bắt buộc dùng **CI Gate + Online Eval** |
+
+### 2.4. Bằng Chứng Observability & Cloud Production
+
+| Dashboard Grafana (30 Locust users, 2 instances 50/50) | Trace chậm Jaeger (`1721.77 ms`, span LLM `98.6%`) |
+|---|---|
+| ![Grafana Dashboard](screenshots/grafana-dashboard.png) | ![Jaeger Slow Trace](screenshots/jaeger-slow-trace.png) |
+| **Prometheus Alerts Firing (3 alerts đồng thời)** | **Dịch vụ Production chạy trên Railway + Redis** |
+| ![Prometheus Alerts](screenshots/prometheus-alert-firing.png) | ![Railway Running](screenshots/running.png) |
 
 ---
 
-## Yêu Cầu
+## 3. Cấu Trúc Thư Mục
+
+```text
+.
+├── 01-localhost-vs-production/    # 12-Factor App & cấu hình tách biệt môi trường
+├── 02-docker/                     # Multi-stage Dockerfile, layer caching & Compose
+├── 03-cloud-deployment/           # Mẫu triển khai Railway, Render, Cloud Run
+├── 04-api-gateway/                # API Key, JWT, Rate Limiting & Cost Guard
+├── 05-scaling-reliability/        # Stateless Redis session, Healthcheck & Nginx LB
+├── 06-lab-complete/               # Production Agent (Railway) & Stack Observability (Part 7)
+│   ├── app/                       # FastAPI main, auth, rate_limiter, cost_guard, redis_client
+│   └── benchmark-observability/   # load_test.py, eval/run_eval.py, Prometheus, Grafana, Jaeger
+├── .github/workflows/eval.yml     # CI Quality Gate chặn PR khi accuracy < 85% hoặc regression
+├── reports/ & benchmark-results/  # File JSON/CSV bằng chứng đo kiểm tải & eval
+├── screenshots/                   # 7 ảnh chụp thật từ Railway, Grafana, Jaeger, Prometheus
+├── BENCHMARK_REPORT.md            # Báo cáo phân tích SLO, tải, trace & 5 thí nghiệm phá hệ thống
+├── DEPLOYMENT.md                  # Hồ sơ triển khai Railway, biến môi trường & kiểm thử curl
+└── docs/LAB_GUIDE.md              # Tài liệu hướng dẫn gốc của Lab Day 14
+```
+
+---
+
+## 4. Khởi Chạy Nhanh (3 Bước)
 
 ```bash
-python 3.11+
-docker & docker compose
+# Bước 1: Kiểm tra dịch vụ production đang chạy trên Railway
+BASE="https://k5-l3a-day14-lesongthao-2a202603534-deployment-b-production.up.railway.app"
+curl -sS "$BASE/health"
+curl -sS "$BASE/ready"
+
+# Bước 2: Chạy bộ đánh giá chất lượng cục bộ (Part 7 develop)
+cd 06-lab-complete/benchmark-observability/develop
+pip install -r requirements.txt
+python eval/run_eval.py --url http://127.0.0.1:8002 --min-accuracy 0.85
+
+# Bước 3: Khởi động toàn bộ stack Observability Production (Nginx + 2x Agent + Prometheus + Grafana + Jaeger)
+cd ../production
+cp .env.example .env
+docker compose -p k5-day14-obs up -d --build --scale agent=2
 ```
 
-Mỗi folder có `requirements.txt` riêng. Không cần API key thật — các ví dụ dùng **mock LLM** để chạy offline.
+Sau bước 3, mở Grafana tại `http://localhost:3000`, Prometheus tại `http://localhost:9090` và Jaeger tại `http://localhost:16686`.
 
 ---
 
-## Sections
+## 5. Kiểm Chứng & Tài Liệu Chi Tiết
 
-| # | Folder | Concept chính |
-|---|--------|--------------|
-| 1 | `01-localhost-vs-production` | Dev/prod gap, 12-factor, secrets |
-| 2 | `02-docker` | Dockerfile, multi-stage, docker-compose |
-| 3 | `03-cloud-deployment` | Railway, Render, Cloud Run |
-| 4 | `04-api-gateway` | Auth, rate limiting, cost protection |
-| 5 | `05-scaling-reliability` | Health check, stateless, rolling deploy |
-| 6 | `06-lab-complete` | **Final project: tự xây production agent từ bản khung TODO** |
-| 7 | `06-lab-complete/benchmark-observability` | Load test, eval, Prometheus, Grafana, OpenTelemetry, alerts |
+- Unit test luật cảnh báo Prometheus: `promtool test rules` đạt `SUCCESS` trước khi chạy 5 thí nghiệm phá hệ thống.
+- CI Quality Gate kiểm chứng tự động qua `.github/workflows/eval.yml` (trả `exit 1` khi thử hồi quy `v1` so với baseline `v2`).
+- Hồ sơ kỹ thuật đầy đủ: [BENCHMARK_REPORT.md](BENCHMARK_REPORT.md) · [DEPLOYMENT.md](DEPLOYMENT.md) · [MISSION_ANSWERS.md](MISSION_ANSWERS.md) · [DAY14_DELIVERY_CHECKLIST.md](DAY14_DELIVERY_CHECKLIST.md) · [docs/LAB_GUIDE.md](docs/LAB_GUIDE.md)
 
 ---
 
-## 📚 Lab Materials
+## 6. An Toàn Vận Hành & Lưu Ý Production
 
-Chúng tôi đã chuẩn bị đầy đủ tài liệu hướng dẫn:
-
-### Cho Sinh Viên
-
-| Tài liệu | Mô tả | Thời gian |
-|----------|-------|-----------|
-| **[CODE_LAB.md](CODE_LAB.md)** | Hướng dẫn lab chi tiết từng bước | 4-5 giờ |
-| **[QUICK_REFERENCE.md](QUICK_REFERENCE.md)** | Cheat sheet các lệnh và patterns | Tra cứu |
-| **[TROUBLESHOOTING.md](TROUBLESHOOTING.md)** | Giải quyết lỗi thường gặp | Khi cần |
-
-### Cho Giảng Viên
-
-| Tài liệu | Mô tả |
-|----------|-------|
-| **[INSTRUCTOR_GUIDE.md](INSTRUCTOR_GUIDE.md)** | Hướng dẫn chấm điểm và đánh giá |
-
-### Cách Sử Dụng
-
-1. **Trước lab:** Đọc [CODE_LAB.md](CODE_LAB.md) để hiểu tổng quan
-2. **Trong lab:** Làm theo từng Part, tham khảo [QUICK_REFERENCE.md](QUICK_REFERENCE.md)
-3. **Gặp lỗi:** Xem [TROUBLESHOOTING.md](TROUBLESHOOTING.md)
-4. **Sau lab:** Nộp Part 6 Final Project và Part 7 Benchmark Report để chấm điểm (xem [DAY14_DELIVERY_CHECKLIST.md](DAY14_DELIVERY_CHECKLIST.md))
+> [!IMPORTANT]
+> Endpoint `/metrics` bị chặn chủ động bằng `return 404` tại tầng `nginx.conf` nhằm tránh lộ thông tin nội bộ ra Internet (chỉ cho phép Prometheus scrape trong mạng Docker `obs_net`). Toàn bộ metric HTTP sử dụng nhãn chuẩn hóa `route.path` thay vì URL thô để phòng tránh bùng nổ chuỗi thời gian (*Cardinality Explosion*). Ngoài ra, thí nghiệm D chứng minh cần theo dõi thêm metric tầng Load Balancer (`HTTP 502/504`) và *blackbox probe* vì container bị treo không tự phát sinh metric lỗi.
